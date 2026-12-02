@@ -4,7 +4,6 @@ const cookieParser = require("cookie-parser");
 const dotenv = require("dotenv");
 const swaggerUi = require("swagger-ui-express");
 const swaggerUiDist = require("swagger-ui-dist");
-const swaggerAssetsPath = swaggerUiDist.getAbsoluteFSPath();
 const morgan = require('morgan');
 
 
@@ -52,22 +51,6 @@ app.get("/api-docs.json", (req, res) => {
   res.json(swaggerSpec);
 });
 
-// Serve Swagger UI static assets explicitly
-app.use(
-  "/api-docs",
-  express.static(swaggerAssetsPath, {
-    index: false,
-    fallthrough: true,
-  })
-);
 
-// Serve Swagger UI HTML
-app.use(
-  "/api-docs",
-  swaggerUi.setup(swaggerSpec, {
-    explorer: true,
-    customSiteTitle: "TaskBackend API Documentation",
-  })
-);
 
 module.exports = app;
