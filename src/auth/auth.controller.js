@@ -52,7 +52,7 @@ const { sendEmail } = require("../../utils/mailer");
  *             type: object
  *             required: [email, password]
  *             properties:
- *               name:
+ *               username:
  *                 type: string
  *                 example: John Doe
  *               email:
