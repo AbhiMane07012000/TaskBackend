@@ -52,13 +52,10 @@ app.use("/api/subscriptions", subscriptionRoutes);
 // });
 
 
-app.use(
-  "/api-docs",
-  express.static(swaggerUiDist.absolutePath(), {
-    index: false,
-    fallthrough: true,
-  })
-);
+// Redirect only /api-docs (without trailing slash)
+app.get(/^\/api-docs$/, (req, res) => {
+  res.redirect(308, "/api-docs/");
+});
 
 // Swagger documentation
 app.use(
