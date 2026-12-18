@@ -44,7 +44,31 @@ app.use("/api/plans", planRoutes);
 app.use("/api/subscriptions", subscriptionRoutes);
 
 
-app.use("/api-docs", swaggerUi.serve, swaggerUi.setup(swaggerSpec));
+// app.use("/api-docs", swaggerUi.serve, swaggerUi.setup(swaggerSpec));
+
+// // Swagger JSON
+// app.get("/api-docs.json", (req, res) => {
+//   res.json(swaggerSpec); 
+// });
+
+
+app.use(
+  "/api-docs",
+  express.static(swaggerUiDist.absolutePath(), {
+    index: false,
+    fallthrough: true,
+  })
+);
+
+// Swagger documentation
+app.use(
+  "/api-docs",
+  swaggerUi.serve,
+  swaggerUi.setup(swaggerSpec, {
+    explorer: true,
+    customSiteTitle: "TaskBackend API",
+  })
+);
 
 // Swagger JSON
 app.get("/api-docs.json", (req, res) => {
