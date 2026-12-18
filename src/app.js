@@ -5,6 +5,7 @@ const dotenv = require("dotenv");
 const swaggerUi = require("swagger-ui-express");
 const swaggerUiDist = require("swagger-ui-dist");
 const morgan = require('morgan');
+const path = require("path");
 
 
 const swaggerSpec = require("../config/swagger");
@@ -52,25 +53,23 @@ app.use("/api/subscriptions", subscriptionRoutes);
 // });
 
 
-// Redirect only /api-docs (without trailing slash)
-app.get(/^\/api-docs$/, (req, res) => {
-  res.redirect(308, "/api-docs/");
+// Swagger JSON
+app.get("/api-docs.json", (req, res) => {
+  res.json(swaggerSpec);
 });
 
-// Swagger documentation
+// Swagger UI
 app.use(
   "/api-docs",
   swaggerUi.serve,
   swaggerUi.setup(swaggerSpec, {
     explorer: true,
     customSiteTitle: "TaskBackend API",
+    swaggerOptions: {
+      persistAuthorization: true,
+    },
   })
 );
-
-// Swagger JSON
-app.get("/api-docs.json", (req, res) => {
-  res.json(swaggerSpec);
-});
 
 
 
