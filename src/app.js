@@ -5,6 +5,7 @@ const dotenv = require("dotenv");
 const swaggerUi = require("swagger-ui-express");
 const swaggerUiDist = require("swagger-ui-dist");
 const morgan = require('morgan');
+const path = require("path");
 
 
 const swaggerSpec = require("../config/swagger");
@@ -52,10 +53,15 @@ app.use("/api/subscriptions", subscriptionRoutes);
 // });
 
 
-// Redirect only /api-docs (without trailing slash)
-app.get(/^\/api-docs$/, (req, res) => {
-  res.redirect(308, "/api-docs/");
-});
+app.use(
+  "/api-docs",
+  express.static(swaggerUiDist.absolutePath(), {
+    index: false,
+    fallthrough: true,
+  })
+);
+
+
 
 // Swagger documentation
 app.use(
