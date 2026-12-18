@@ -53,30 +53,23 @@ app.use("/api/subscriptions", subscriptionRoutes);
 // });
 
 
-app.use(
-  "/api-docs",
-  express.static(swaggerUiDist.absolutePath(), {
-    index: false,
-    fallthrough: true,
-  })
-);
+// Swagger JSON
+app.get("/api-docs.json", (req, res) => {
+  res.json(swaggerSpec);
+});
 
-
-
-// Swagger documentation
+// Swagger UI
 app.use(
   "/api-docs",
   swaggerUi.serve,
   swaggerUi.setup(swaggerSpec, {
     explorer: true,
     customSiteTitle: "TaskBackend API",
+    swaggerOptions: {
+      persistAuthorization: true,
+    },
   })
 );
-
-// Swagger JSON
-app.get("/api-docs.json", (req, res) => {
-  res.json(swaggerSpec);
-});
 
 
 
