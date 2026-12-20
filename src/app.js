@@ -16,7 +16,7 @@ dotenv.config();
 const app = express();
 
 app.use(cors({
-  origin: ["http://localhost:3000","http://localhost:3001","http://localhost:3011"],                          // add frontend URL
+  origin: ["http://localhost:3000","http://localhost:3001","http://localhost:3011","https://task-management-frontend-build.vercel.app/"],                          // add frontend URL
   credentials: true,                                          // allow cookies
 }));
 
