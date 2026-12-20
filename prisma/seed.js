@@ -10,7 +10,7 @@ const prisma = new PrismaClient({ adapter })
 async function main() {
   const plans = [
     {
-      name: 'FREE',
+      name: 'GO',
       price: 0,
       billingCycle: 'MONTHLY',
       maxProjects: 3,
@@ -35,14 +35,53 @@ async function main() {
     },
   ]
 
-  for (const plan of plans) {
-    await prisma.plan.upsert({
-      where: { name: plan.name },
-      update: {},
-      create: plan,
+  await prisma.$transaction(async (tx) => {
+    let goPlan
+
+    for (const plan of plans) {
+      const savedPlan = await tx.plan.upsert({
+        where: { name: plan.name },
+        update: {
+          price: plan.price,
+          billingCycle: plan.billingCycle,
+          maxProjects: plan.maxProjects,
+          maxMembers: plan.maxMembers,
+          maxTasks: plan.maxTasks,
+          isActive: true,
+        },
+        create: plan,
+      })
+
+      if (plan.name === 'GO') goPlan = savedPlan
+      console.log(`Seeded plan: ${plan.name}`)
+    }
+
+    const legacyFreePlan = await tx.plan.findUnique({
+      where: { name: 'FREE' },
+      select: { id: true },
     })
-    console.log(`Seeded plan: ${plan.name}`)
-  }
+
+    if (legacyFreePlan) {
+      const migrated = await tx.subscription.updateMany({
+        where: { planId: legacyFreePlan.id },
+        data: {
+          planId: goPlan.id,
+          status: 'ACTIVE',
+          startDate: new Date(),
+          endDate: null,
+          currentPaymentId: null,
+          razorpayOrderId: null,
+          razorpayPaymentId: null,
+          razorpaySignature: null,
+        },
+      })
+      await tx.plan.update({
+        where: { id: legacyFreePlan.id },
+        data: { isActive: false },
+      })
+      console.log(`Moved ${migrated.count} FREE subscriptions to GO.`)
+    }
+  })
 }
 
 main()
@@ -52,4 +91,5 @@ main()
   })
   .finally(async () => {
     await prisma.$disconnect()
+    await pool.end()
   })

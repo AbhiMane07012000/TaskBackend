@@ -16,7 +16,7 @@ dotenv.config();
 const app = express();
 
 app.use(cors({
-  origin: ["http://localhost:3000"],                          // add frontend URL
+  origin: ["http://localhost:3000","http://localhost:3001","http://localhost:3011"],                          // add frontend URL
   credentials: true,                                          // allow cookies
 }));
 
@@ -33,6 +33,7 @@ const commentRoutes = require("./comment/comment.route");
 const notificationRoutes = require("./notification/notification.route");
 const planRoutes = require("./plan/plan.route");
 const subscriptionRoutes = require("./subscription/subscription.route");
+const paymentRoutes = require("./payment/payment.route");
 
 app.use("/api/auth", authRoutes);
 app.use("/api/tasks", taskRoutes);
@@ -43,6 +44,7 @@ app.use("/api/comments", commentRoutes);
 app.use("/api/notifications", notificationRoutes);
 app.use("/api/plans", planRoutes);
 app.use("/api/subscriptions", subscriptionRoutes);
+app.use("/api/payments", paymentRoutes);
 
 
 // app.use("/api-docs", swaggerUi.serve, swaggerUi.setup(swaggerSpec));

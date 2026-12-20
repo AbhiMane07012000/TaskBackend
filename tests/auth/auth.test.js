@@ -205,6 +205,10 @@ describe("Auth API", () => {
 
       expect(subscription).not.toBeNull();
       expect(subscription.status).toBe("ACTIVE");
+      const goPlan = await prisma.plan.findUnique({
+        where: { name: "GO" },
+      });
+      expect(subscription.planId).toBe(goPlan.id);
     });
 
     test("should return 400 when email is missing", async () => {

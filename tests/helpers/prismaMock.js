@@ -9,10 +9,23 @@ const prismaModels = new Set([
   "notification",
   "plan",
   "subscription",
+  "payment",
+  "subscriptionHistory",
 ]);
 
 module.exports = new Proxy(models, {
   get(target, modelName) {
+    if (modelName === "$transaction") {
+      if (!Object.prototype.hasOwnProperty.call(target, modelName)) {
+        target[modelName] = jest.fn((operation) =>
+          typeof operation === "function"
+            ? operation(module.exports)
+            : Promise.all(operation),
+        );
+      }
+      return target[modelName];
+    }
+
     if (!prismaModels.has(modelName)) {
       throw new Error(`Unknown Prisma model: ${String(modelName)}`);
     }

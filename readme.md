@@ -79,6 +79,41 @@ Routes are mounted under these prefixes:
 | Notifications | `/api/notifications` |
 | Plans | `/api/plans` |
 | Subscriptions | `/api/subscriptions` |
+| Payments | `/api/payments` |
+
+## Plans, subscriptions, and payments
+
+Configure `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET` in the backend environment
+to enable paid plans. Never expose or commit the secret. The browser receives
+only the public key ID; the server calculates the amount from the selected
+database plan, verifies the checkout signature, and confirms that Razorpay
+reports a captured payment before activating the subscription.
+
+Authenticated endpoints:
+
+- `GET /api/plans` lists active plans and their quotas.
+- `POST /api/payments/create-order` creates a pending order for a paid plan.
+- `POST /api/payments/verify` verifies a checkout response and activates the
+  subscription. Repeating verification for the same payment is idempotent.
+- `GET /api/payments/history` returns the authenticated user's paginated
+  payment history. Amounts are represented in paise.
+- `GET /api/subscriptions/me` returns the current subscription; `GET
+  /api/subscriptions/status` provides a concise status.
+- `POST /api/subscriptions/create-order` remains available for compatibility
+  with existing clients.
+
+Paid subscriptions are one-time purchases and do not auto-renew. Expired plans
+fall back to the FREE plan. Plan quotas are enforced when creating projects,
+adding project members, and creating tasks. Webhook reconciliation is not
+implemented yet; verify payments through the authenticated verification
+endpoint.
+
+After adding the migration, apply it in the target environment with:
+
+```bash
+npx prisma migrate deploy
+npx prisma generate
+```
 
 ## Project structure
 

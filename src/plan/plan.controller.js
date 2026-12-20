@@ -1,4 +1,5 @@
 const prisma = require('../../config/db');
+const { serializePlan } = require('./plan.service');
 
 /**
  * @swagger
@@ -31,6 +32,28 @@ const prisma = require('../../config/db');
  *                   type: array
  *                   items:
  *                     type: object
+ *                     properties:
+ *                       id:
+ *                         type: string
+ *                       name:
+ *                         type: string
+ *                         enum: [GO, PRO, PREMIUM]
+ *                       price:
+ *                         type: number
+ *                       currency:
+ *                         type: string
+ *                         example: INR
+ *                       billingCycle:
+ *                         type: string
+ *                         enum: [MONTHLY, YEARLY]
+ *                       duration:
+ *                         type: object
+ *                       features:
+ *                         type: array
+ *                         items:
+ *                           type: string
+ *                       limits:
+ *                         type: object
  *       500:
  *         description: Failed to fetch plans
  */
@@ -50,14 +73,14 @@ const getPlans = async(req,res) =>{
 
         res.status(200).json({
             status:"success",
-            data:plans
+            data:plans.map(serializePlan)
         })
 
     } catch(error){
+        console.error("Failed to fetch plans.", error);
         res.status(500).json({
             status:"failed",
-            message:"Failed to fetch Plan",
-            error:error.message
+            message:"Failed to fetch plans."
         })
     }
 

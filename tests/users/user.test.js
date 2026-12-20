@@ -99,18 +99,29 @@ describe("User API", () => {
       expect(response.body).toHaveProperty("data");
       expect(response.body).toHaveProperty("meta");
       expect(Array.isArray(response.body.data)).toBe(true);
+      expect(response.body.data[0]).not.toHaveProperty("subscription");
     });
 
-    test.each([
-      ["USER", () => userToken],
-      ["ADMIN", () => adminToken],
-    ])("should return 403 for %s", async (role, getToken) => {
+    test("should return 200 for ADMIN", async () => {
       const response = await request(app)
         .get("/api/users")
-        .set("Authorization", `Bearer ${getToken()}`);
+        .set("Authorization", `Bearer ${adminToken}`);
+
+      expect(response.statusCode).toBe(200);
+      expect(response.body).toHaveProperty("data");
+      expect(Array.isArray(response.body.data)).toBe(true);
+      expect(response.body.data[0]).not.toHaveProperty("subscription");
+    });
+
+    test("should return 403 for USER", async () => {
+      const response = await request(app)
+        .get("/api/users")
+        .set("Authorization", `Bearer ${userToken}`);
 
       expect(response.statusCode).toBe(403);
-      expect(response.body.message).toBe("Super Admin access required");
+      expect(response.body.message).toBe(
+        "Admin or Super Admin access required",
+      );
     });
 
     test("should return 401 when token is missing", async () => {

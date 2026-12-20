@@ -1,61 +1,113 @@
-const prisma = require("../../config/db");
-const razorpay  = require("../../config/razorpay");
+const {
+  PaymentServiceError,
+  createPaymentOrder,
+} = require("../payment/payment.service");
+const {
+  SubscriptionServiceError,
+  getCurrentSubscription,
+} = require("./subscription.service");
 
-const createOrder = async (req, res) => {
-  const { planId } = req.body;
-  const userId = req.user.id;
-
-  if (!planId || !userId) {
-    return res.status(400).json({ error: "Plan ID and User ID are required" });
+function respondWithError(res, error, fallback) {
+  if (
+    error instanceof PaymentServiceError ||
+    error instanceof SubscriptionServiceError
+  ) {
+    return res.status(error.statusCode).json({
+      status: "failed",
+      message: error.message,
+    });
   }
 
+  console.error(fallback, {
+    code: error?.code,
+    name: error?.name,
+  });
+  return res.status(500).json({
+    status: "failed",
+    message: fallback,
+  });
+}
+
+/**
+ * Legacy order endpoint. Keep its response shape while routing through the
+ * persisted, server-priced payment flow.
+ */
+async function createOrder(req, res) {
   try {
-    const plan = await prisma.plan.findUnique({
-      where: { id: planId },
-    });
-
-    if (!plan) {
-      return res
-        .status(404)
-        .json({ status: "Error", message: "Plan not found" });
-    }
-
-    if (plan.price === 0) {
-      return res.status(400).json({
-        status: "failed",
-        message: "FREE plan does not require payment",
-      });
-    }
-
-    const order = await razorpay.orders.create({
-      amount: Math.floor(plan.price * 100),
-      currency: "INR",
-      receipt: `receipt_${req.user.username}_${Date.now()}`,
-      notes: {
-        userId,
-        planId,
-      },
-    });
-
-    res.status(201).json({
+    const order = await createPaymentOrder(req.user, req.body?.planId);
+    return res.status(201).json({
       status: "success",
       message: "Order created successfully",
       data: {
-        orderId: order.id,
+        orderId: order.orderId,
         amount: order.amount,
         currency: order.currency,
-        plan: plan.name
+        plan: order.plan,
       },
     });
   } catch (error) {
-    res.status(500).json({
-      status: "Error",
-      message: "Internal Server Error",
-      error:error
-    });
+    return respondWithError(res, error, "Unable to create payment order.");
   }
-};
+}
+
+/**
+ * @swagger
+ * /api/subscriptions/me:
+ *   get:
+ *     summary: Get the authenticated user's current subscription
+ *     tags: [Subscriptions]
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: Current plan, status, dates, and plan limits
+ *       401:
+ *         description: Authentication required
+ */
+async function me(req, res) {
+  try {
+    const subscription = await getCurrentSubscription(req.user.id);
+    return res.status(200).json({
+      status: "success",
+      data: subscription,
+    });
+  } catch (error) {
+    return respondWithError(res, error, "Unable to fetch subscription.");
+  }
+}
+
+/**
+ * @swagger
+ * /api/subscriptions/status:
+ *   get:
+ *     summary: Get a concise status for the authenticated user's subscription
+ *     tags: [Subscriptions]
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: Current subscription status and plan limits
+ *       401:
+ *         description: Authentication required
+ */
+async function status(req, res) {
+  try {
+    const subscription = await getCurrentSubscription(req.user.id);
+    return res.status(200).json({
+      status: "success",
+      data: {
+        isActive: subscription.status === "ACTIVE",
+        plan: subscription.plan.name,
+        subscription,
+      },
+    });
+  } catch (error) {
+    return respondWithError(res, error, "Unable to fetch subscription status.");
+  }
+}
 
 module.exports = {
   createOrder,
+  me,
+  status,
 };

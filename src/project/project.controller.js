@@ -4,6 +4,14 @@ const { createNotification } = require("../notification/notification.service");
 const { generateContent } = require("../../config/ai");
 
 const { sendEmail } = require("../../utils/mailer");
+const {
+  SubscriptionServiceError,
+  getPlanForUser,
+  runSerializable,
+} = require("../subscription/subscription.service");
+const { PlanLimitError, assertPlanLimit } = require("../subscription/plan-limits");
+
+const hasAdminAccess = (role) => role === "ADMIN" || role === "SUPER_ADMIN";
 
 /**
  * @swagger
@@ -68,6 +76,8 @@ const { sendEmail } = require("../../utils/mailer");
  *         description: Validation error
  *       401:
  *         description: Unauthorized
+ *       403:
+ *         description: Project quota reached for the creator's current plan
  */
 const createProject = async (req, res) => {
   try {
@@ -77,19 +87,33 @@ const createProject = async (req, res) => {
       return res.status(400).json({ message: "Name is required." });
     }
 
-    const project = await prisma.project.create({
-      data: {
-        name,
-        description,
-        createdBy: { connect: { id: req.user.id } },
-      },
+    const plan = await getPlanForUser(req.user.id);
+    const project = await runSerializable(async (tx) => {
+      const currentCount = await tx.project.count({
+        where: { createdById: req.user.id },
+      });
+      assertPlanLimit(plan.maxProjects, currentCount, "projects");
+
+      return tx.project.create({
+        data: {
+          name,
+          description,
+          createdBy: { connect: { id: req.user.id } },
+        },
+      });
     });
 
     return res.status(201).json(project);
   } catch (error) {
+    if (
+      error instanceof PlanLimitError ||
+      error instanceof SubscriptionServiceError
+    ) {
+      return res.status(error.statusCode).json({ message: error.message });
+    }
     return res
       .status(500)
-      .json({ message: "Unable to create project.", error: error.message });
+      .json({ message: "Unable to create project." });
   }
 };
 
@@ -122,7 +146,16 @@ const createProject = async (req, res) => {
  */
 const getProjects = async (req, res) => {
   try {
+    const where = hasAdminAccess(req.user.role)
+      ? {}
+      : {
+          OR: [
+            { createdById: req.user.id },
+            { users: { some: { userId: req.user.id } } },
+          ],
+        };
     const projects = await prisma.project.findMany({
+      where,
       orderBy: { createdAt: "desc" },
     });
 
@@ -176,8 +209,16 @@ const getProjectById = async (req, res) => {
       return res.status(404).json({ message: "Project not found." });
     }
 
-    if (req.user.role !== "ADMIN" && project.createdById !== req.user.id) {
-      return res.status(403).json({ message: "Access denied." });
+    if (!hasAdminAccess(req.user.role) && project.createdById !== req.user.id) {
+      const membership = await prisma.projectUser.findUnique({
+        where: {
+          projectId_userId: { projectId: id, userId: req.user.id },
+        },
+      });
+
+      if (!membership) {
+        return res.status(403).json({ message: "Access denied." });
+      }
     }
 
     return res.status(200).json(project);
@@ -237,7 +278,7 @@ const updateProject = async (req, res) => {
       return res.status(404).json({ message: "Project not found." });
     }
 
-    if (req.user.role !== "ADMIN" && project.createdById !== req.user.id) {
+    if (!hasAdminAccess(req.user.role) && project.createdById !== req.user.id) {
       return res.status(403).json({ message: "Access denied." });
     }
 
@@ -298,10 +339,6 @@ const deleteProject = async (req, res) => {
       return res.status(404).json({ message: "Project not found." });
     }
 
-    if (req.user.role !== "ADMIN" && project.createdById !== req.user.id) {
-      return res.status(403).json({ message: "Access denied." });
-    }
-
     await prisma.project.delete({ where: { id } });
 
     return res.status(204).send();
@@ -340,16 +377,27 @@ const deleteProject = async (req, res) => {
  *               - userId
  *             properties:
  *               userId:
- *                 type: integer
+ *                 type: string
  *     responses:
  *       200:
  *         description: User added to project successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 message:
+ *                   type: string
+ *                 warnings:
+ *                   type: array
+ *                   items:
+ *                     type: string
  *       400:
  *         description: Validation error
  *       401:
  *         description: Unauthorized
  *       403:
- *         description: Access denied
+ *         description: Access denied or the project member quota is reached
  *       404:
  *         description: Project not found
  */
@@ -357,9 +405,9 @@ const deleteProject = async (req, res) => {
 const addUserToProject = async (req, res) => {
   try {
     const { id: projectId } = req.params;
-    const { userId } = req.body;
+    const userId =
+      typeof req.body?.userId === "string" ? req.body.userId.trim() : "";
 
-    // Validate userId
     if (!userId) {
       return res.status(400).json({ message: "userId is required." });
     }
@@ -373,8 +421,7 @@ const addUserToProject = async (req, res) => {
       return res.status(404).json({ message: "Project not found." });
     }
 
-    // Check authorization (only admin or project creator can add users)
-    if (req.user.role !== "ADMIN" && project.createdById !== req.user.id) {
+    if (!hasAdminAccess(req.user.role)) {
       return res.status(403).json({ message: "Access denied." });
     }
 
@@ -391,41 +438,78 @@ const addUserToProject = async (req, res) => {
       where: { projectId_userId: { projectId, userId } },
     });
 
-     console.log("User found:", existingProjectUser); // Debugging line
-
     if (existingProjectUser) {
       return res
         .status(400)
         .json({ message: "User is already working in this project." });
     }
 
-    await prisma.projectUser.create({
-      data: {
-        project: { connect: { id: projectId } },
-        user: { connect: { id: userId } },
-      },
+    if (userId === project.createdById) {
+      return res
+        .status(400)
+        .json({ message: "The project creator is already a member." });
+    }
+
+    const plan = await getPlanForUser(project.createdById);
+    await runSerializable(async (tx) => {
+      const currentMembers = await tx.projectUser.count({
+        where: {
+          projectId,
+          userId: { not: project.createdById },
+        },
+      });
+      assertPlanLimit(
+        plan.maxMembers,
+        currentMembers + 1,
+        "members per project",
+      );
+
+      await tx.projectUser.create({
+        data: {
+          project: { connect: { id: projectId } },
+          user: { connect: { id: userId } },
+        },
+      });
     });
 
-    await createNotification(
-      userId,
-      "PROJECT_UPDATED",
-      `You have been added to project: ${project.name}`,
-    );
+    const warnings = [];
 
-    await sendEmail({
-      to: user.email,
-      subject: `You have been assigned to ${project.name}`,
-      text: `<p>Hi ${user.username}, you have been assigned to the project: ${project.name}</p><br/> <br/> Best regards,<br>The TaskFlow Team</p>   `,
-      html: `<p>Hi ${user.username}, you have been assigned to the project: ${project.name}</p><br/> <br/> Best regards,<br>The TaskFlow Team</p>   `,
+    try {
+      await createNotification(
+        userId,
+        "PROJECT_UPDATED",
+        `You have been added to project: ${project.name}`,
+      );
+    } catch (error) {
+      console.error("Failed to create project assignment notification.", error);
+      warnings.push("The in-app notification could not be created.");
+    }
+
+    try {
+      await sendEmail({
+        to: user.email,
+        subject: `You have been assigned to ${project.name}`,
+        text: `You have been assigned to the project: ${project.name}`,
+        html: `<p>Hi ${user.username}, you have been assigned to the project: ${project.name}</p>`,
+      });
+    } catch (error) {
+      console.error("Failed to send project assignment email.", error);
+      warnings.push("The assignment email could not be sent.");
+    }
+
+    return res.status(200).json({
+      message: "User added to project successfully.",
+      warnings,
     });
-
-    return res
-      .status(200)
-      .json({ message: "User added to project successfully." });
   } catch (error) {
+    if (
+      error instanceof PlanLimitError ||
+      error instanceof SubscriptionServiceError
+    ) {
+      return res.status(error.statusCode).json({ message: error.message });
+    }
     return res.status(500).json({
       message: "Unable to add user to project.",
-      error: error.message,
     });
   }
 };
@@ -457,7 +541,7 @@ const addUserToProject = async (req, res) => {
  *                 type: object
  *                 properties:
  *                   id:
- *                     type: integer
+ *                     type: string
  *                   name:
  *                     type: string
  *                   email:
@@ -484,8 +568,7 @@ const getProjectsUser = async (req, res) => {
       return res.status(404).json({ message: "Project not found." });
     }
 
-    // Check authorization (only admin or project creator can view users)
-    if (req.user.role !== "ADMIN" && project.createdById !== req.user.id) {
+    if (!hasAdminAccess(req.user.role) && project.createdById !== req.user.id) {
       return res.status(403).json({ message: "Access denied." });
     }
 
@@ -542,7 +625,7 @@ const getProjectsUser = async (req, res) => {
  *               - userId
  *             properties:
  *               userId:
- *                 type: integer
+ *                 type: string
  *     responses:
  *       200:
  *         description: User removed from project successfully
@@ -557,7 +640,12 @@ const getProjectsUser = async (req, res) => {
  */
 const removeUserFromProject = async (req, res) => {
   const { id: projectId } = req.params;
-  const { userId } = req.body;
+  const userId =
+    typeof req.body?.userId === "string" ? req.body.userId.trim() : "";
+
+  if (!userId) {
+    return res.status(400).json({ message: "userId is required." });
+  }
 
   try {
     const project = await prisma.project.findUnique({
@@ -612,7 +700,7 @@ const getProjectTasksSuggestion = async (req, res) => {
     }
 
     const TaskSuggestions = await generateContent(
-      `Suggest some tasks for a project with the following description: ${project.description || "No description provided"}`,
+      `Suggest practical tasks for a project with the following description: ${project.description || "No description provided"}. Return the response as well-structured Markdown with a brief introduction, descriptive headings, and nested task bullet lists. Do not wrap the response in a code fence.`,
     );
 
     if (!TaskSuggestions) {
