@@ -1,5 +1,5 @@
 const express = require("express");
-const { protect, adminOnly, superAdminOnly, AdminOrSuperAdmin } = require("../auth/auth.middleware");
+const { protect, superAdminOnly, AdminOrSuperAdmin } = require("../auth/auth.middleware");
 const {
     createTask,
     getTasks,
@@ -23,7 +23,7 @@ router.patch("/:id", protect, updateTask);
 router.delete("/:id", protect, superAdminOnly, deleteTask);
 
 router.patch("/:id/assign", protect, AdminOrSuperAdmin ,assignUserToTask);
-router.delete("/:id/remove", protect, adminOnly, removeUserFromTask);
+router.delete("/:id/remove", protect, AdminOrSuperAdmin, removeUserFromTask);
 router.get("/:id/assignees", protect, getTaskAssignees);
 
 router.get("/:id/comments", protect, getCommentsByTask);

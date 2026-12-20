@@ -1,6 +1,7 @@
 const prisma = require("../../config/db");
 const { createNotification } = require("../notification/notification.service");
 const cloudinary = require("../../config/cloudinary");
+const { canAccessTask } = require("../task/task.permissions");
 
 /**
  * @swagger
@@ -51,7 +52,7 @@ const createComment = async (req, res) => {
   const { content, taskId } = req.body;
   const userId = req.user.id;
 
-  if (!content || !taskId) {
+  if (!content || typeof taskId !== "string" || !taskId.trim()) {
     return res.status(400).json({ error: "Content and taskId are required" });
   }
 
@@ -62,6 +63,14 @@ const createComment = async (req, res) => {
   }
 
   try {
+    const task = await prisma.task.findUnique({ where: { id: taskId } });
+    if (!task) {
+      return res.status(404).json({ error: "Task not found" });
+    }
+    if (!(await canAccessTask(task, req.user))) {
+      return res.status(403).json({ error: "Access denied" });
+    }
+
     const mentionedUsers = extractMentions(content);
 
     for (const username of mentionedUsers) {
@@ -184,6 +193,12 @@ const updateComment = async (req, res) => {
     if (!comment) {
       return res.status(404).json({ error: "Comment not found" });
     }
+    const task = await prisma.task.findUnique({
+      where: { id: comment.taskId },
+    });
+    if (!task || !(await canAccessTask(task, req.user))) {
+      return res.status(403).json({ error: "Access denied" });
+    }
     if (comment.createdById !== userId) {
       return res.status(403).json({ error: "Unauthorized" });
     }
@@ -238,6 +253,12 @@ const deleteComment = async (req, res) => {
     });
     if (!comment) {
       return res.status(404).json({ error: "Comment not found" });
+    }
+    const task = await prisma.task.findUnique({
+      where: { id: comment.taskId },
+    });
+    if (!task || !(await canAccessTask(task, req.user))) {
+      return res.status(403).json({ error: "Access denied" });
     }
     if (comment.createdById !== userId) {
       return res.status(403).json({ error: "Unauthorized" });

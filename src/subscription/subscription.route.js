@@ -1,17 +1,15 @@
-const express = require('express');
+const express = require("express");
 const router = express.Router();
 
-const { createOrder } = require('./subscription.controller');
-const { protect } = require('../auth/auth.middleware');
+const {
+  createOrder,
+  me,
+  status,
+} = require("./subscription.controller");
+const { protect } = require("../auth/auth.middleware");
 
-router.post('/create-order', protect, createOrder);
-//Add Payment verification route here in future
-//router.post('/verify-payment', protect, verifyPayment);
-
-// Add getMySubscription route here in future
-//router.get('/my-subscription', protect, getMySubscription);
-
-// Add cancel subscription route here in future
-//router.post('/cancel-subscription', protect, cancelSubscription);
+router.get("/me", protect, me);
+router.get("/status", protect, status);
+router.post("/create-order", protect, createOrder);
 
 module.exports = router;

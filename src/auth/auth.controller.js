@@ -103,20 +103,28 @@ const register = async (req, res) => {
   }
   try {
     const hashed = await bcrypt.hash(password, 10);
-    const user = await prisma.user.create({
-      data: { email, password: hashed, username, role: assignedRole },
+    const goPlan = await prisma.plan.findUnique({
+      where: { name: "GO" },
     });
 
-    const freePlan = await prisma.plan.findUnique({
-      where: { name: "FREE" },
-    });
+    if (!goPlan || !goPlan.isActive) {
+      return res.status(503).json({ message: "The GO plan is not available." });
+    }
 
-    await prisma.subscription.create({
-      data: {
-        userID: user.id,
-        planId: freePlan.id,
-        status: "ACTIVE",
-      },
+    const user = await prisma.$transaction(async (tx) => {
+      const createdUser = await tx.user.create({
+        data: { email, password: hashed, username, role: assignedRole },
+      });
+
+      await tx.subscription.create({
+        data: {
+          userID: createdUser.id,
+          planId: goPlan.id,
+          status: "ACTIVE",
+        },
+      });
+
+      return createdUser;
     });
 
     res.status(201).json({

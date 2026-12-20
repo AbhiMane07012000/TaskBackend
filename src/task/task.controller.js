@@ -3,6 +3,13 @@ const { createNotification } = require("../notification/notification.service");
 
 const { generateContent } = require("../../config/ai");
 const { sendEmail } = require("../../utils/mailer");
+const { canAccessTask, canManageTask, isAdministrator } = require("./task.permissions");
+const {
+  SubscriptionServiceError,
+  getPlanForUser,
+  runSerializable,
+} = require("../subscription/subscription.service");
+const { PlanLimitError, assertPlanLimit } = require("../subscription/plan-limits");
 
 /**
  * @swagger
@@ -95,6 +102,8 @@ const { sendEmail } = require("../../utils/mailer");
  *         description: Validation error
  *       401:
  *         description: Unauthorized
+ *       403:
+ *         description: Access denied or the project task quota is reached
  */
 const createTask = async (req, res) => {
   try {
@@ -124,20 +133,32 @@ const createTask = async (req, res) => {
       }
     }
 
-    const task = await prisma.task.create({
-      data: {
-        title,
-        description,
-        createdBy: { connect: { id: req.user.id } },
-        project: { connect: { id: projectId } },
-      },
+    const plan = await getPlanForUser(project.createdById);
+    const task = await runSerializable(async (tx) => {
+      const currentCount = await tx.task.count({ where: { projectId } });
+      assertPlanLimit(plan.maxTasks, currentCount, "tasks");
+
+      return tx.task.create({
+        data: {
+          title,
+          description,
+          createdBy: { connect: { id: req.user.id } },
+          project: { connect: { id: projectId } },
+        },
+      });
     });
 
     return res.status(201).json(task);
   } catch (error) {
+    if (
+      error instanceof PlanLimitError ||
+      error instanceof SubscriptionServiceError
+    ) {
+      return res.status(error.statusCode).json({ message: error.message });
+    }
     return res
       .status(500)
-      .json({ message: "Unable to create task.", error: error.message });
+      .json({ message: "Unable to create task." });
   }
 };
 
@@ -174,7 +195,38 @@ const createTask = async (req, res) => {
  */
 const getTasks = async (req, res) => {
   try {
+    const where = isAdministrator(req.user)
+      ? {}
+      : {
+          OR: [
+            { createdById: req.user.id },
+            {
+              project: {
+                is: {
+                  OR: [
+                    { createdById: req.user.id },
+                    { users: { some: { userId: req.user.id } } },
+                  ],
+                },
+              },
+            },
+            { TaskUsers: { some: { userId: req.user.id } } },
+          ],
+        };
     const tasks = await prisma.task.findMany({
+      where,
+      include: {
+        project: {
+          select: { id: true, name: true, createdById: true },
+        },
+        TaskUsers: {
+          include: {
+            user: {
+              select: { id: true, username: true, email: true, role: true },
+            },
+          },
+        },
+      },
       orderBy: { createdAt: "desc" },
     });
 
@@ -220,13 +272,25 @@ const getTaskById = async (req, res) => {
 
     const task = await prisma.task.findUnique({
       where: { id },
+      include: {
+        project: {
+          select: { id: true, name: true, createdById: true },
+        },
+        TaskUsers: {
+          include: {
+            user: {
+              select: { id: true, username: true, email: true, role: true },
+            },
+          },
+        },
+      },
     });
 
     if (!task) {
       return res.status(404).json({ message: "Task not found." });
     }
 
-    if (req.user.role !== "ADMIN" && task.createdById !== req.user.id) {
+    if (!(await canAccessTask(task, req.user))) {
       return res.status(403).json({ message: "Access denied." });
     }
 
@@ -287,10 +351,45 @@ const updateTask = async (req, res) => {
       return res.status(404).json({ message: "Task not found." });
     }
 
+    const canManage = await canManageTask(oldtask, req.user);
+    const isStatusOnlyUpdate =
+      Object.keys(req.body).length === 1 && status !== undefined;
+    const isAssignee =
+      isStatusOnlyUpdate &&
+      Boolean(
+        await prisma.taskUser.findUnique({
+          where: { taskId_userId: { taskId: id, userId: req.user.id } },
+        }),
+      );
+
+    if (!canManage && !isAssignee) {
+      return res.status(403).json({ message: "Access denied." });
+    }
+
+    if (title !== undefined && (typeof title !== "string" || !title.trim())) {
+      return res.status(400).json({ message: "Title must be a non-empty string." });
+    }
+    if (
+      description !== undefined &&
+      (typeof description !== "string" || !description.trim())
+    ) {
+      return res
+        .status(400)
+        .json({ message: "Description must be a non-empty string." });
+    }
+    if (
+      status !== undefined &&
+      !["PENDING", "IN_PROGRESS", "COMPLETED"].includes(status)
+    ) {
+      return res.status(400).json({ message: "Invalid task status." });
+    }
+
     const updatedFields = {};
 
-    if (title !== undefined) updatedFields.title = title;
-    if (description !== undefined) updatedFields.description = description;
+    if (canManage && title !== undefined) updatedFields.title = title.trim();
+    if (canManage && description !== undefined) {
+      updatedFields.description = description.trim();
+    }
     if (status !== undefined) updatedFields.status = status;
 
     if (Object.keys(updatedFields).length === 0) {
@@ -302,23 +401,31 @@ const updateTask = async (req, res) => {
       data: updatedFields,
     });
 
+    const warnings = [];
     if (status && oldtask.status !== status) {
-      const taskUsers = await prisma.taskUser.findMany({
-        where: { taskId: id },
-      });
-
-      await Promise.all(
-        taskUsers.map((taskUser) =>
-          createNotification(
-            taskUser.userId,
-            "TASK_UPDATED",
-            `Task "${updatedTask.title}" status has been updated.`,
+      try {
+        const taskUsers = await prisma.taskUser.findMany({
+          where: { taskId: id },
+        });
+        const outcomes = await Promise.allSettled(
+          taskUsers.map((taskUser) =>
+            createNotification(
+              taskUser.userId,
+              "TASK_UPDATED",
+              `Task "${updatedTask.title}" status has been updated.`,
+            ),
           ),
-        ),
-      );
+        );
+        if (outcomes.some((outcome) => outcome.status === "rejected")) {
+          throw new Error("One or more task notifications could not be sent.");
+        }
+      } catch (notificationError) {
+        console.error("Task updated but status notifications failed:", notificationError);
+        warnings.push("Task updated, but one or more notifications could not be sent.");
+      }
     }
 
-    return res.status(200).json(updatedTask);
+    return res.status(200).json({ ...updatedTask, warnings });
   } catch (error) {
     return res
       .status(500)
@@ -362,11 +469,15 @@ const deleteTask = async (req, res) => {
       return res.status(404).json({ message: "Task not found." });
     }
 
-    if (req.user.role !== "ADMIN" && task.createdById !== req.user.id) {
+    if (req.user.role !== "SUPER_ADMIN") {
       return res.status(403).json({ message: "Access denied." });
     }
 
-    await prisma.task.delete({ where: { id } });
+    await prisma.$transaction([
+      prisma.comment.deleteMany({ where: { taskId: id } }),
+      prisma.taskUser.deleteMany({ where: { taskId: id } }),
+      prisma.task.delete({ where: { id } }),
+    ]);
 
     return res.status(204).send();
   } catch (error) {
@@ -453,22 +564,32 @@ const assignUserToTask = async (req, res) => {
       },
     });
 
-    await createNotification(
-      userId,
-      "TASK_ASSIGNED",
-      `You have been assigned to task: ${task.title}`,
-    );
-
-   await sendEmail({
-      to: user.email,
-      subject: `You have been assigned to task: ${task.title}`,
-      text: `<p>Hi ${user.username}, you have been assigned to the task: ${task.title}</p><br/> Best regards,<br>The TaskFlow Team</p>   `,
-      html: `<p>Hi ${user.username}, you have been assigned to the task: ${task.title}</p><br/> Best regards,<br>The TaskFlow Team</p>   `,
-    });
+    const outcomes = await Promise.allSettled([
+      createNotification(
+        userId,
+        "TASK_ASSIGNED",
+        `You have been assigned to task: ${task.title}`,
+      ),
+      sendEmail({
+        to: user.email,
+        subject: `You have been assigned to task: ${task.title}`,
+        text: `Hi ${user.username}, you have been assigned to the task: ${task.title}.`,
+        html: `<p>Hi ${user.username}, you have been assigned to the task: ${task.title}.</p><p>Best regards,<br>The TaskFlow Team</p>`,
+      }),
+    ]);
+    const warnings = outcomes
+      .map((outcome, index) => {
+        if (outcome.status !== "rejected") return null;
+        console.error("Task assignment side effect failed:", outcome.reason);
+        return index === 0
+          ? "User assigned, but the notification could not be created."
+          : "User assigned, but the email notification could not be sent.";
+      })
+      .filter(Boolean);
 
     return res
       .status(200)
-      .json({ message: "User assigned to task successfully." });
+      .json({ message: "User assigned to task successfully.", warnings });
  
   } catch (error) {
     return res.status(500).json({
@@ -615,6 +736,10 @@ const getTaskAssignees = async (req, res) => {
       return res.status(404).json({ message: "Task not found." });
     }
 
+    if (!(await canAccessTask(task, req.user))) {
+      return res.status(403).json({ message: "Access denied." });
+    }
+
     const taskUsers = await prisma.taskUser.findMany({
       where: { taskId },
       include: {
@@ -642,12 +767,21 @@ const getTaskAssignees = async (req, res) => {
 
 const getCommentsByTask = async (req, res) => {
   const { id: taskId } = req.params;
-  console.log("Fetching comments for taskId:", taskId);
 
   try {
+    const task = await prisma.task.findUnique({ where: { id: taskId } });
+    if (!task) {
+      return res.status(404).json({ message: "Task not found." });
+    }
+    if (!(await canAccessTask(task, req.user))) {
+      return res.status(403).json({ message: "Access denied." });
+    }
+
     const comments = await prisma.comment.findMany({
       where: { taskId },
-      // include: { task: true, createdBy: true}, // include related task and user info if needed
+      include: {
+        createdBy: { select: { id: true, username: true } },
+      },
     });
 
     if (!comments) {
@@ -704,6 +838,14 @@ const getCommentSummary = async (req, res) => {
   const { id: taskId } = req.params;
 
   try {
+    const task = await prisma.task.findUnique({ where: { id: taskId } });
+    if (!task) {
+      return res.status(404).json({ message: "Task not found." });
+    }
+    if (!(await canAccessTask(task, req.user))) {
+      return res.status(403).json({ message: "Access denied." });
+    }
+
     const comments = await prisma.comment.findMany({
       where: { taskId },
     });
