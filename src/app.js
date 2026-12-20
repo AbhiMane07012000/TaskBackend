@@ -20,6 +20,7 @@ const allowedOrigins = [
   "http://localhost:3001",
   "http://localhost:3011",
   "https://task-management-frontend-build.vercel.app",
+  "https://taskflow-pro-management.vercel.app/"
 ];
 
 app.use(
